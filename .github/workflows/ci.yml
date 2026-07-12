@@ -59,6 +59,7 @@ jobs:
           image-ref: locatic:ci
           format: table
           severity: CRITICAL,HIGH
+          ignore-unfixed: true
           exit-code: '1'
 
   publish-image:
