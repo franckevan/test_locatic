@@ -19,4 +19,10 @@ data:
         location /health {
             proxy_pass http://locatic-app:8080/health;
         }
+
+        location /nginx_status {
+            stub_status;
+            allow 127.0.0.1;
+            deny all;
+        }
     }

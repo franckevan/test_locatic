@@ -4,6 +4,8 @@ using Locatic.Application.Services;
 using Locatic.Domain.Interfaces;
 using Locatic.Infrastructure.Repositories;
 using Locatic.Infrastructure.Data;
+using Prometheus;
+
 
 using Microsoft.EntityFrameworkCore;
 
@@ -57,11 +59,14 @@ if (!app.Environment.IsDevelopment())
 
 app.UseHttpsRedirection();
 app.UseRouting();
+app.UseHttpMetrics();
 
 app.UseAuthorization();
 
 app.MapStaticAssets();
 app.MapHealthChecks("/health");
+app.MapMetrics("/metrics");
+
 
 
 app.MapControllerRoute(

@@ -4,6 +4,11 @@
   gather_facts: false
 
   tasks:
+    - name: Charger les variables locales (mot de passe Grafana, non versionné)
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/group_vars/local.yml"
+      when: (playbook_dir ~ '/group_vars/local.yml') is file
+
     - name: Vérifier que kubectl est installé
       ansible.builtin.command: kubectl version --client
       register: kubectl_check
@@ -72,11 +77,72 @@
         kubectl rollout status deployment/nginx -n {{ k8s_namespace }} --timeout=120s
       changed_when: false
 
-    - name: Afficher l'URL d'accès via Nginx (minikube)
-      ansible.builtin.command: "minikube service nginx -n {{ k8s_namespace }} --url"
-      register: nginx_url
+    - name: Générer les manifests de monitoring à partir des templates
+      ansible.builtin.template:
+        src: "{{ k8s_monitoring_dir }}/{{ item }}"
+        dest: "{{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+        mode: "0644"
+      loop: &monitoring_manifests
+        - kube-state-metrics-rbac.yaml.j2
+        - kube-state-metrics-deployment.yaml.j2
+        - kube-state-metrics-service.yaml.j2
+        - prometheus-configmap.yaml.j2
+        - prometheus-deployment.yaml.j2
+        - prometheus-service.yaml.j2
+        - grafana-secret.yaml.j2
+        - grafana-datasource-configmap.yaml.j2
+        - grafana-dashboard-provisioning-configmap.yaml.j2
+        - grafana-dashboard-configmap.yaml.j2
+        - grafana-deployment.yaml.j2
+        - grafana-service.yaml.j2
+
+    - name: Appliquer les manifests de monitoring
+      ansible.builtin.command: "kubectl apply -f {{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+      loop: *monitoring_manifests
+      register: monitoring_apply_result
+      changed_when: "'unchanged' not in monitoring_apply_result.stdout"
+
+    - name: Attendre que kube-state-metrics soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/kube-state-metrics -n {{ k8s_namespace }} --timeout=120s
       changed_when: false
 
-    - name: Afficher l'URL
+    - name: Attendre que Prometheus soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/prometheus -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Attendre que Grafana soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/grafana -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Récupérer l'IP de minikube
+      ansible.builtin.command: minikube ip
+      register: minikube_ip
+      changed_when: false
+
+    - name: Récupérer le NodePort de Nginx
+      ansible.builtin.command: >
+        kubectl get svc nginx -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: nginx_nodeport
+      changed_when: false
+
+    - name: Récupérer le NodePort de Prometheus
+      ansible.builtin.command: >
+        kubectl get svc prometheus -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: prometheus_nodeport
+      changed_when: false
+
+    - name: Récupérer le NodePort de Grafana
+      ansible.builtin.command: >
+        kubectl get svc grafana -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: grafana_nodeport
+      changed_when: false
+
+    - name: Afficher les URLs d'accès
       ansible.builtin.debug:
-        msg: "Application accessible via Nginx : {{ nginx_url.stdout }}"
+        msg:
+          - "Application (via Nginx) : http://{{ minikube_ip.stdout }}:{{ nginx_nodeport.stdout }}"
+          - "Prometheus : http://{{ minikube_ip.stdout }}:{{ prometheus_nodeport.stdout }}"
+          - "Grafana : http://{{ minikube_ip.stdout }}:{{ grafana_nodeport.stdout }} (utilisateur: admin)"
