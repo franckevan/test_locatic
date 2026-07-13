@@ -1,0 +1,4 @@
+# Copier ce fichier en local.yml (non versionné, ignoré par git) pour
+# surcharger des valeurs sensibles sans les committer.
+
+grafana_admin_password: "change-me-please"

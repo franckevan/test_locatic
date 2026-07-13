@@ -37,3 +37,5 @@ k8s/**/*secret*.yaml
 
 # Docker
 docker-compose.override.yml
+
+k8s/rendered/

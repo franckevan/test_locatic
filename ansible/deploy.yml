@@ -1,0 +1,148 @@
+---
+- name: Déploiement local de Locatic sur minikube
+  hosts: local
+  gather_facts: false
+
+  tasks:
+    - name: Charger les variables locales (mot de passe Grafana, non versionné)
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/group_vars/local.yml"
+      when: (playbook_dir ~ '/group_vars/local.yml') is file
+
+    - name: Vérifier que kubectl est installé
+      ansible.builtin.command: kubectl version --client
+      register: kubectl_check
+      changed_when: false
+
+    - name: Vérifier que minikube est démarré
+      ansible.builtin.command: minikube status
+      register: minikube_check
+      changed_when: false
+      failed_when: "'Running' not in minikube_check.stdout"
+
+    - name: Récupérer les outputs Terraform
+      ansible.builtin.command: terraform output -json
+      args:
+        chdir: "{{ terraform_dir }}"
+      register: terraform_outputs_raw
+      changed_when: false
+
+    - name: Charger les outputs Terraform en variables
+      ansible.builtin.set_fact:
+        terraform_outputs: "{{ terraform_outputs_raw.stdout | from_json }}"
+
+    - name: Définir le namespace et le nom du PVC depuis Terraform
+      ansible.builtin.set_fact:
+        k8s_namespace: "{{ terraform_outputs.namespace.value }}"
+        sqlite_pvc_name: "{{ terraform_outputs.sqlite_pvc_name.value }}"
+
+    - name: Créer le dossier de rendu des manifests
+      ansible.builtin.file:
+        path: "{{ k8s_rendered_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Générer les manifests Kubernetes à partir des templates
+      ansible.builtin.template:
+        src: "{{ k8s_templates_dir }}/{{ item }}"
+        dest: "{{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+        mode: "0644"
+      loop:
+        - app-configmap.yaml.j2
+        - app-deployment.yaml.j2
+        - app-service.yaml.j2
+        - nginx-configmap.yaml.j2
+        - nginx-deployment.yaml.j2
+        - nginx-service.yaml.j2
+
+    - name: Appliquer les manifests Kubernetes
+      ansible.builtin.command: "kubectl apply -f {{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+      loop:
+        - app-configmap.yaml.j2
+        - app-deployment.yaml.j2
+        - app-service.yaml.j2
+        - nginx-configmap.yaml.j2
+        - nginx-deployment.yaml.j2
+        - nginx-service.yaml.j2
+      register: apply_result
+      changed_when: "'unchanged' not in apply_result.stdout"
+
+    - name: Attendre que le déploiement de l'application soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/locatic-app -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Attendre que le déploiement Nginx soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/nginx -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Générer les manifests de monitoring à partir des templates
+      ansible.builtin.template:
+        src: "{{ k8s_monitoring_dir }}/{{ item }}"
+        dest: "{{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+        mode: "0644"
+      loop: &monitoring_manifests
+        - kube-state-metrics-rbac.yaml.j2
+        - kube-state-metrics-deployment.yaml.j2
+        - kube-state-metrics-service.yaml.j2
+        - prometheus-configmap.yaml.j2
+        - prometheus-deployment.yaml.j2
+        - prometheus-service.yaml.j2
+        - grafana-secret.yaml.j2
+        - grafana-datasource-configmap.yaml.j2
+        - grafana-dashboard-provisioning-configmap.yaml.j2
+        - grafana-dashboard-configmap.yaml.j2
+        - grafana-deployment.yaml.j2
+        - grafana-service.yaml.j2
+
+    - name: Appliquer les manifests de monitoring
+      ansible.builtin.command: "kubectl apply -f {{ k8s_rendered_dir }}/{{ item | regex_replace('\\.j2$', '') }}"
+      loop: *monitoring_manifests
+      register: monitoring_apply_result
+      changed_when: "'unchanged' not in monitoring_apply_result.stdout"
+
+    - name: Attendre que kube-state-metrics soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/kube-state-metrics -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Attendre que Prometheus soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/prometheus -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Attendre que Grafana soit prêt
+      ansible.builtin.command: >
+        kubectl rollout status deployment/grafana -n {{ k8s_namespace }} --timeout=120s
+      changed_when: false
+
+    - name: Récupérer l'IP de minikube
+      ansible.builtin.command: minikube ip
+      register: minikube_ip
+      changed_when: false
+
+    - name: Récupérer le NodePort de Nginx
+      ansible.builtin.command: >
+        kubectl get svc nginx -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: nginx_nodeport
+      changed_when: false
+
+    - name: Récupérer le NodePort de Prometheus
+      ansible.builtin.command: >
+        kubectl get svc prometheus -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: prometheus_nodeport
+      changed_when: false
+
+    - name: Récupérer le NodePort de Grafana
+      ansible.builtin.command: >
+        kubectl get svc grafana -n {{ k8s_namespace }} -o jsonpath={.spec.ports[0].nodePort}
+      register: grafana_nodeport
+      changed_when: false
+
+    - name: Afficher les URLs d'accès
+      ansible.builtin.debug:
+        msg:
+          - "Application (via Nginx) : http://{{ minikube_ip.stdout }}:{{ nginx_nodeport.stdout }}"
+          - "Prometheus : http://{{ minikube_ip.stdout }}:{{ prometheus_nodeport.stdout }}"
+          - "Grafana : http://{{ minikube_ip.stdout }}:{{ grafana_nodeport.stdout }} (utilisateur: admin)"
